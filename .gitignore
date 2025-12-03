@@ -29,6 +29,11 @@ yarn-error.log*
 # local env files
 .env*.local
 .env
+deploy/
+backend/sns_backend/settings_production.py
+frontend/.gcloudignore
+frontend/cloudbuild.yaml
+plan.txt
 
 # vercel
 .vercel
@@ -58,6 +63,8 @@ wheels/
 *.egg-info/
 .installed.cfg
 *.egg
+.venv/
+**/.venv/
 
 # Django
 *.log

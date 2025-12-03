@@ -1,20 +1,45 @@
+const path = require('path')
+
+const isAbsoluteUrl = (value) => /^https?:\/\//.test(value)
+const isDev = process.env.NODE_ENV !== 'production'
+
+const rawApiUrl = process.env.NEXT_PUBLIC_API_URL || (isDev ? 'http://localhost:8000/api' : '')
+const normalizedApiUrl = rawApiUrl.replace(/\/$/, '')
+const apiOrigin = normalizedApiUrl.replace(/\/api$/, '')
+
+const rawMediaUrl =
+  process.env.NEXT_PUBLIC_MEDIA_URL || (apiOrigin ? `${apiOrigin}/media` : '')
+const normalizedMediaUrl = rawMediaUrl.replace(/\/$/, '')
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  // React Strict Modeを有効化（開発時の問題検出に有効）
   reactStrictMode: true,
-  
-  // APIルートのリライト設定
-  // フロントエンドの/api/*へのリクエストをバックエンドに転送
+  output: 'standalone',
+  images: {
+    unoptimized: true,
+  },
+  webpack: (config) => {
+    config.resolve.alias['@'] = path.resolve(__dirname)
+    return config;
+  },
   async rewrites() {
-    return [
-      {
-        // フロントエンドの/api/*パス
+    const rules = []
+
+    if (normalizedApiUrl && isAbsoluteUrl(normalizedApiUrl)) {
+      rules.push({
         source: '/api/:path*',
-        // バックエンドコンテナのhttp://backend:8000/api/*に転送
-        // Docker Compose内でのサービス名「backend」を使用
-        destination: 'http://backend:8000/api/:path*',
-      },
-    ]
+        destination: `${normalizedApiUrl}/:path*`,
+      })
+    }
+
+    if (normalizedMediaUrl && isAbsoluteUrl(normalizedMediaUrl)) {
+      rules.push({
+        source: '/media/:path*',
+        destination: `${normalizedMediaUrl}/:path*`,
+      })
+    }
+
+    return rules
   },
 }
 

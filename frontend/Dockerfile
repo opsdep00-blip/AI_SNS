@@ -1,24 +1,38 @@
-# Next.js フロントエンド用 Dockerfile
-# Node.js 18のAlpine Linuxベースイメージを使用（軽量）
-FROM node:18-alpine
+FROM node:18-alpine AS builder
 
-# コンテナ内の作業ディレクトリを設定
-WORKDIR /workspace/frontend
+ARG NEXT_PUBLIC_API_URL
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
 
-# package.jsonとpackage-lock.jsonをコピー
-# 依存関係の変更がない場合、Docker層キャッシュが効く
+WORKDIR /app
+
+# Install dependencies (use full dependency graph for build, prune later)
 COPY package*.json ./
+RUN npm ci
 
-# 依存関係をインストール
-# npm install を使用（開発環境用）
-RUN npm install
-
-# アプリケーションのソースコードをコピー
+# Copy source and build the application
 COPY . .
+RUN npm run build && npm prune --omit=dev
 
-# Next.jsの開発サーバーが使用するポート3000を公開
+FROM node:18-alpine AS runner
+
+ARG NEXT_PUBLIC_API_URL
+
+WORKDIR /app
+ENV NODE_ENV=production
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
+
+# Create non-root user
+RUN addgroup --system --gid 1001 nodejs \
+	&& adduser --system --uid 1001 nextjs
+
+# Copy build artifacts
+COPY --from=builder /app/public ./public
+COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+
+USER nextjs
+
 EXPOSE 3000
+ENV PORT=3000
 
-# 開発サーバーを起動
-# npm run dev を使用してpackage.jsonに記載されたバージョンを使用
-CMD ["npm", "run", "dev"]
+CMD ["node", "server.js"]

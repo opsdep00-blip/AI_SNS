@@ -4,8 +4,8 @@
  */
 'use client';
 
-import React, { createContext, useContext, useEffect, useState, ReactNode } from 'react';
-import { authApi, type User, type LoginRequest, type RegisterRequest, type ApiResponse } from '@/lib/api';
+import React, { createContext, useContext, useEffect, useState, ReactNode, useCallback } from 'react';
+import { authApi, type User, type ApiResponse, type AuthResponse } from '@/lib/api';
 
 /**
  * 認証状態の型定義
@@ -21,8 +21,8 @@ interface AuthState {
  */
 interface AuthContextType extends AuthState {
   // 認証アクション
-  login: (credentials: LoginRequest) => Promise<ApiResponse<any>>;
-  register: (userData: RegisterRequest) => Promise<ApiResponse<any>>;
+  loginWithGoogle: (idToken: string) => Promise<ApiResponse<AuthResponse>>;
+  registerWithGoogle: (idToken: string) => Promise<ApiResponse<AuthResponse>>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
 }
@@ -54,29 +54,29 @@ export function AuthProvider({ children }: AuthProviderProps) {
   /**
    * ユーザー情報を更新する内部関数
    */
-  const setUser = (user: User | null) => {
+  const setUser = useCallback((user: User | null) => {
     setAuthState(prev => ({
       ...prev,
       user,
       isAuthenticated: !!user,
       isLoading: false,
     }));
-  };
+  }, []);
 
   /**
    * 読み込み状態を設定する内部関数
    */
-  const setLoading = (isLoading: boolean) => {
+  const setLoading = useCallback((isLoading: boolean) => {
     setAuthState(prev => ({
       ...prev,
       isLoading,
     }));
-  };
+  }, []);
 
   /**
    * 現在のユーザー情報を取得・更新
    */
-  const refreshUser = async () => {
+  const refreshUser = useCallback(async () => {
     try {
       setLoading(true);
       const response = await authApi.getCurrentUser();
@@ -93,74 +93,71 @@ export function AuthProvider({ children }: AuthProviderProps) {
     } finally {
       setLoading(false);
     }
-  };
+  }, [setLoading, setUser]);
 
   /**
    * ログイン処理
    */
-  const login = async (credentials: LoginRequest): Promise<ApiResponse<any>> => {
-    setLoading(true);
-    
-    try {
-      const response = await authApi.login(credentials);
-      
-      if (response.data) {
-        // ログイン成功時はユーザー情報を設定
-        setUser(response.data.user);
-      } else {
-        setUser(null);
-      }
-      
-      return response;
-    } catch (error) {
-      console.error('ログインエラー:', error);
+  const handleAuthSuccess = useCallback((response: ApiResponse<AuthResponse>) => {
+    if (response.data?.user) {
+      setUser(response.data.user);
+    } else {
       setUser(null);
-      return {
-        error: {
-          message: 'ログインに失敗しました',
-        },
-        status: 0,
-      };
-    } finally {
-      setLoading(false);
     }
-  };
+  }, [setUser]);
 
   /**
-   * ユーザー登録処理
+   * Google ID トークンでログイン
    */
-  const register = async (userData: RegisterRequest): Promise<ApiResponse<any>> => {
+  const loginWithGoogle = useCallback(async (idToken: string): Promise<ApiResponse<AuthResponse>> => {
     setLoading(true);
-    
+
     try {
-      const response = await authApi.register(userData);
-      
-      if (response.data) {
-        // 登録成功時はユーザー情報を設定
-        setUser(response.data.user);
-      } else {
-        setUser(null);
-      }
-      
+      const response = await authApi.loginWithGoogle({ id_token: idToken });
+      handleAuthSuccess(response);
       return response;
     } catch (error) {
-      console.error('登録エラー:', error);
+      console.error('Googleログインエラー:', error);
       setUser(null);
       return {
         error: {
-          message: 'ユーザー登録に失敗しました',
+          message: 'Googleログインに失敗しました',
         },
         status: 0,
       };
     } finally {
       setLoading(false);
     }
-  };
+  }, [handleAuthSuccess, setLoading]);
+
+  /**
+   * Google ID トークンで新規登録
+   */
+  const registerWithGoogle = useCallback(async (idToken: string): Promise<ApiResponse<AuthResponse>> => {
+    setLoading(true);
+
+    try {
+      const response = await authApi.registerWithGoogle({ id_token: idToken });
+      handleAuthSuccess(response);
+      return response;
+    } catch (error) {
+      console.error('Google登録エラー:', error);
+      setUser(null);
+      return {
+        error: {
+          message: 'Googleアカウントの連携に失敗しました',
+        },
+        status: 0,
+      };
+    } finally {
+      setLoading(false);
+    }
+  }, [handleAuthSuccess, setLoading]);
 
   /**
    * ログアウト処理
    */
-  const logout = async () => {
+  const logout = useCallback(async () => {
     setLoading(true);
     
     try {
@@ -172,7 +169,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       setUser(null);
       setLoading(false);
     }
-  };
+  }, [setLoading, setUser]);
 
   /**
    * コンポーネントマウント時の初期化処理
@@ -191,15 +188,15 @@ export function AuthProvider({ children }: AuthProviderProps) {
         setLoading(false);
       }
     }
-  }, []);
+  }, [refreshUser, setLoading]);
 
   /**
    * Context の値
    */
   const contextValue: AuthContextType = {
     ...authState,
-    login,
-    register,
+    loginWithGoogle,
+    registerWithGoogle,
     logout,
     refreshUser,
   };

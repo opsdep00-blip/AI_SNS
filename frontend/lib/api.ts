@@ -1,446 +1,629 @@
-/**
- * API通信用のユーティリティ関数
- * Django REST Framework バックエンドとの通信を管理
- */
+// API 型定義とクライアント実装
 
-// バックエンドのベースURL（Docker composeで設定されたホスト名を使用）
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api';
-
-/**
- * APIリクエストのエラー型定義
- */
-export interface ApiError {
-message: string;
-status?: number;
-errors?: Record<string, string[]>;
-}
-
-/**
- * API レスポンス型定義
- */
-export interface ApiResponse<T = any> {
-data?: T;
-error?: ApiError;
-status: number;
-}
-
-/**
- * HTTPクライアントクラス
- * 認証トークンの管理とAPIリクエストの共通処理を担当
- */
-class ApiClient {
-private baseURL: string;
-private token: string | null = null;
-
-constructor(baseURL: string) {
-    this.baseURL = baseURL;
-    // ローカルストレージからトークンを取得（初期化時）
-    if (typeof window !== 'undefined') {
-    this.token = localStorage.getItem('authToken');
-    }
-}
-
-/**
- * 認証トークンを設定
- * @param token JWT認証トークン
- */
-setToken(token: string | null) {
-    this.token = token;
-    if (typeof window !== 'undefined') {
-    if (token) {
-        localStorage.setItem('authToken', token);
-    } else {
-        localStorage.removeItem('authToken');
-    }
-    }
-}
-
-/**
- * 現在の認証トークンを取得
- */
-getToken(): string | null {
-    return this.token;
-}
-
-/**
- * HTTPリクエストヘッダーを構築
- */
-private getHeaders(): Record<string, string> {
-    const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    };
-
-    // 認証トークンがある場合はAuthorizationヘッダーに追加
-    if (this.token) {
-    headers['Authorization'] = `Token ${this.token}`;
-    }
-
-    return headers;
-}
-
-/**
- * APIレスポンスを処理し、エラーハンドリングを行う
- */
-private async handleResponse<T>(response: Response): Promise<ApiResponse<T>> {
-    const contentType = response.headers.get('content-type');
-    const isJson = contentType?.includes('application/json');
-    
-    try {
-    const data = isJson ? await response.json() : await response.text();
-    
-    if (response.ok) {
-        return {
-        data,
-        status: response.status,
-        };
-    } else {
-        // エラーレスポンスの処理
-        const error: ApiError = {
-        message: data.message || data.detail || 'APIエラーが発生しました',
-        status: response.status,
-        errors: data.errors || data,
-        };
-        
-        return {
-        error,
-        status: response.status,
-        };
-    }
-    } catch (err) {
-    // JSONパースエラーなどの処理
-    return {
-        error: {
-        message: 'レスポンスの解析に失敗しました',
-        status: response.status,
-        },
-        status: response.status,
-    };
-    }
-}
-
-/**
- * GETリクエスト
- */
-async get<T>(endpoint: string): Promise<ApiResponse<T>> {
-    try {
-    const url = `${this.baseURL}${endpoint}`;
-    console.log('API GET Request:', { url, endpoint, baseURL: this.baseURL });
-    
-    const response = await fetch(url, {
-        method: 'GET',
-        headers: this.getHeaders(),
-    });
-    
-    console.log('API GET Response:', { status: response.status, ok: response.ok });
-    
-    return this.handleResponse<T>(response);
-    } catch (error) {
-    console.error('API GET Error:', error);
-    return {
-        error: {
-        message: 'ネットワークエラーが発生しました',
-        },
-        status: 0,
-    };
-    }
-};
-
-/**
- * POSTリクエスト
- */
-async post<T>(endpoint: string, data?: any): Promise<ApiResponse<T>> {
-    try {
-    const response = await fetch(`${this.baseURL}${endpoint}`, {
-        method: 'POST',
-        headers: this.getHeaders(),
-        body: data ? JSON.stringify(data) : undefined,
-    });
-    
-    return this.handleResponse<T>(response);
-    } catch (error) {
-    return {
-        error: {
-        message: 'ネットワークエラーが発生しました',
-        },
-        status: 0,
-    };
-    }
-}
-
-/**
- * PUTリクエスト
- */
-async put<T>(endpoint: string, data?: any): Promise<ApiResponse<T>> {
-    try {
-    const response = await fetch(`${this.baseURL}${endpoint}`, {
-        method: 'PUT',
-        headers: this.getHeaders(),
-        body: data ? JSON.stringify(data) : undefined,
-    });
-    
-    return this.handleResponse<T>(response);
-    } catch (error) {
-    return {
-        error: {
-        message: 'ネットワークエラーが発生しました',
-        },
-        status: 0,
-    };
-    }
-}
-
-/**
- * DELETEリクエスト
- */
-async delete<T>(endpoint: string): Promise<ApiResponse<T>> {
-    try {
-    const response = await fetch(`${this.baseURL}${endpoint}`, {
-        method: 'DELETE',
-        headers: this.getHeaders(),
-    });
-    
-    return this.handleResponse<T>(response);
-    } catch (error) {
-    return {
-        error: {
-        message: 'ネットワークエラーが発生しました',
-        },
-        status: 0,
-    };
-    }
-}
-}
-
-// APIクライアントのシングルトンインスタンス
-export const apiClient = new ApiClient(API_BASE_URL);
-
-/**
- * 認証関連のAPI型定義
- */
-export interface LoginRequest {
-username: string;
-password: string;
-}
-
-export interface RegisterRequest {
-username: string;
-email: string;
-password: string;
-password_confirm?: string;
-first_name?: string;
-last_name?: string;
-}
-
-export interface AuthResponse {
-token: string;
-user: User;
+export interface ApiResponse<T> {
+  data?: T;
+  error?: {
+    message: string;
+    details?: unknown;
+    errors?: Record<string, string[]>;
+  };
+  status: number;
 }
 
 export interface User {
-id: number;
-username: string;
-email: string;
-first_name: string;
-last_name: string;
-profile_image?: string;
-bio?: string;
-is_active: boolean;
-date_joined: string;
+  id: number;
+  username: string;
+  first_name: string;
+  last_name: string;
+  bio?: string;
+  posts_count: number;
+  avatar?: string | null;
+  display_name?: string | null;
 }
 
-/**
- * 投稿関連のAPI型定義
- */
 export interface Post {
-id: number;
-author: {
-    id: number;
-    username: string;
-    first_name: string;
-    last_name: string;
-    avatar?: string;
-    bio: string;
-    posts_count: number;
-};
-content: string;
-image?: string;
-created_at: string;
-updated_at: string;
-likes_count: number;
-is_liked: boolean;
+  id: number;
+  author: User | null;
+  anonymous_name?: string;
+  content: string;
+  image?: string;
+  created_at: string;
+  likes_count: number;
+  is_liked: boolean;
+  hashtags: Hashtag[];
+  updated_at?: string;
+  display_author_name?: string;
+  comments_count: number;
 }
 
 export interface CreatePostRequest {
-content: string;
-image?: File;
+  content: string;
+  image?: File;
+  anonymous_name?: string;
+  hashtags?: string[];
 }
 
-/**
- * 認証API関数群
- */
-export const authApi = {
-/**
- * ユーザーログイン
- */
-async login(credentials: LoginRequest): Promise<ApiResponse<AuthResponse>> {
-    const response = await apiClient.post<AuthResponse>('/auth/login/', credentials);
-    
-    // ログイン成功時はトークンをクライアントに設定
-    if (response.data?.token) {
-    apiClient.setToken(response.data.token);
+export interface Comment {
+  id: number;
+  post: number;
+  author: User | null;
+  anonymous_name?: string;
+  content: string;
+  created_at: string;
+  updated_at?: string;
+  display_author_name?: string;
+  is_anonymous: boolean;
+}
+
+export interface CreateCommentRequest {
+  content: string;
+  anonymous_name?: string;
+}
+
+export interface UpdateProfileRequest {
+  display_name?: string;
+  first_name?: string;
+  last_name?: string;
+  avatar?: File | null;
+  removeAvatar?: boolean;
+}
+
+export interface Hashtag {
+  name: string;
+  display: string;
+}
+
+export interface HashtagSummary extends Hashtag {
+  posts_count: number;
+}
+
+export interface GoogleSignInRequest {
+  id_token: string;
+}
+
+export interface AuthResponse {
+  access?: string;
+  refresh?: string;
+  user: User;
+  is_new_user?: boolean;
+}
+
+interface PaginatedResponse<T> {
+  count: number;
+  next: string | null;
+  previous: string | null;
+  results: T[];
+}
+
+type MaybePaginated<T> = PaginatedResponse<T> | T[];
+
+const rawApiBaseUrl = process.env.NEXT_PUBLIC_API_URL || '/api';
+const API_BASE_URL = rawApiBaseUrl.replace(/\/$/, '');
+const API_ORIGIN = /^https?:\/\//.test(API_BASE_URL)
+  ? API_BASE_URL.replace(/\/api$/, '')
+  : '';
+const computedMediaBase = API_ORIGIN ? `${API_ORIGIN}/media` : '/media';
+const MEDIA_BASE_URL = (process.env.NEXT_PUBLIC_MEDIA_URL || computedMediaBase).replace(/\/$/, '');
+
+function resolveMediaUrl(imagePath?: string | null): string | undefined {
+  if (!imagePath) {
+    return undefined;
+  }
+
+  try {
+    if (imagePath.startsWith('http://') || imagePath.startsWith('https://')) {
+      return imagePath;
     }
-    
-    return response;
-},
 
-/**
- * ユーザー登録
- */
-async register(userData: RegisterRequest): Promise<ApiResponse<AuthResponse>> {
-    const response = await apiClient.post<AuthResponse>('/auth/register/', userData);
-    
-    // 登録成功時はトークンをクライアントに設定
-    if (response.data?.token) {
-    apiClient.setToken(response.data.token);
+    const normalizedPath = imagePath.startsWith('/') ? imagePath : `/${imagePath}`;
+
+    if (normalizedPath.startsWith('/media/')) {
+      return `${API_ORIGIN}${normalizedPath}`;
     }
-    
-    return response;
-},
 
-/**
- * ログアウト
- */
-async logout(): Promise<ApiResponse<{ message: string }>> {
-    const response = await apiClient.post<{ message: string }>('/auth/logout/');
-    
-    // ログアウト時はトークンをクリア
-    apiClient.setToken(null);
-    
-    return response;
-},
+    return `${MEDIA_BASE_URL}${normalizedPath}`;
+  } catch (error) {
+    console.warn('Failed to resolve media URL:', { imagePath, error });
+    return imagePath;
+  }
+}
 
-/**
- * 現在のユーザー情報を取得
- */
-async getCurrentUser(): Promise<ApiResponse<User>> {
-    return apiClient.get<User>('/auth/profile/');
-},
+function normalizeUser(user: any): User {
+  if (!user || typeof user !== 'object') {
+    throw new Error('Invalid user payload');
+  }
 
-/**
- * プロフィール更新
- */
-async updateProfile(userData: Partial<User>): Promise<ApiResponse<User>> {
-    return apiClient.put<User>('/auth/profile/', userData);
-},
-};
+  const username = typeof user.username === 'string' ? user.username.trim() : '';
+  const firstName = typeof user.first_name === 'string' ? user.first_name.trim() : '';
+  const lastName = typeof user.last_name === 'string' ? user.last_name.trim() : '';
+  const rawDisplayName =
+    (typeof user.display_name === 'string' && user.display_name.trim()) ||
+    firstName ||
+    lastName ||
+    username;
 
-/**
- * 投稿API関数群
- */
-export const postsApi = {
-/**
- * 投稿一覧を取得
- */
-async getPosts(): Promise<ApiResponse<Post[]>> {
-    const response = await apiClient.get<{count: number, next: string|null, previous: string|null, results: Post[]}>('/posts/');
-    
-    if (response.data) {
-    // ページネーションレスポンスからresults配列を抽出
-    return {
-        data: response.data.results,
-        status: response.status
-    };
+  return {
+    ...user,
+    username,
+    first_name: firstName,
+    last_name: lastName,
+    posts_count: typeof user.posts_count === 'number' ? user.posts_count : 0,
+    avatar: resolveMediaUrl(user.avatar) ?? null,
+    display_name: rawDisplayName || null,
+  } as User;
+}
+
+function normalizePost(post: any): Post {
+  const author = post.author ? normalizeUser(post.author) : null;
+  const likesCount = typeof post.likes_count === 'number' ? post.likes_count : 0;
+  const isLiked = Boolean(post.is_liked);
+  const commentsCount = typeof post.comments_count === 'number' ? post.comments_count : 0;
+  const hashtags = Array.isArray(post.hashtags) ? post.hashtags : [];
+
+  return {
+    ...post,
+    author,
+    image: resolveMediaUrl(post.image),
+    hashtags,
+    comments_count: commentsCount,
+    likes_count: likesCount,
+    is_liked: isLiked,
+    display_author_name:
+      typeof post.display_author_name === 'string' && post.display_author_name.trim()
+        ? post.display_author_name.trim()
+        : author?.display_name || author?.username || post.anonymous_name || '匿名ユーザー',
+  } as Post;
+}
+
+function normalizeComment(comment: any): Comment {
+  const author = comment.author ? normalizeUser(comment.author) : null;
+  const displayName =
+    comment.display_author_name ||
+    author?.display_name ||
+    author?.username ||
+    comment.anonymous_name ||
+    '匿名ユーザー';
+
+  return {
+    ...comment,
+    author,
+    display_author_name: displayName,
+    is_anonymous: Boolean(comment.is_anonymous ?? !author),
+  } as Comment;
+}
+
+class ApiClient {
+  private baseURL: string;
+  private authToken: string | null;
+
+  constructor(baseURL: string) {
+    this.baseURL = baseURL;
+    this.authToken = this.loadToken();
+  }
+
+  private loadToken(): string | null {
+    if (typeof window === 'undefined') {
+      return null;
     }
-    
-    return {
-    error: response.error,
-    status: response.status
-    };
-},
+    const token = window.localStorage.getItem('authToken');
+    return token || null;
+  }
 
-/**
- * 投稿詳細を取得
- */
-async getPost(id: number): Promise<ApiResponse<Post>> {
-    return apiClient.get<Post>(`/posts/${id}/`);
-},
-
-/**
- * 新規投稿作成
- */
-async createPost(postData: CreatePostRequest): Promise<ApiResponse<Post>> {
-    // 画像がある場合はFormDataを使用
-    if (postData.image) {
-    const formData = new FormData();
-    formData.append('content', postData.content);
-    formData.append('image', postData.image);
-    
-    // FormDataの場合は特別なヘッダー設定が必要
-    const headers: Record<string, string> = {};
-    const token = apiClient.getToken();
+  setToken(token: string | null) {
+    this.authToken = token;
+    if (typeof window === 'undefined') {
+      return;
+    }
     if (token) {
-        headers['Authorization'] = `Token ${token}`;
+      window.localStorage.setItem('authToken', token);
+    } else {
+      window.localStorage.removeItem('authToken');
     }
+  }
+
+  private buildHeaders(isFormData: boolean, extra?: HeadersInit): HeadersInit {
+    const headers: Record<string, string> = {};
+
+    if (!isFormData) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (this.authToken) {
+      headers['Authorization'] = `Token ${this.authToken}`;
+    }
+
+    if (extra) {
+      if (extra instanceof Headers) {
+        extra.forEach((value, key) => {
+          headers[key] = value;
+        });
+      } else if (Array.isArray(extra)) {
+        for (const [key, value] of extra) {
+          headers[key] = value;
+        }
+      } else {
+        Object.assign(headers, extra);
+      }
+    }
+
+    return headers;
+  }
+
+  private async request<T>(endpoint: string, options: RequestInit = {}, isFormData = false): Promise<ApiResponse<T>> {
+    const url = `${this.baseURL}${endpoint}`;
+    const headers = this.buildHeaders(isFormData, options.headers);
 
     try {
-        const response = await fetch(`${API_BASE_URL}/posts/`, {
-        method: 'POST',
+      const response = await fetch(url, {
+        ...options,
         headers,
-        body: formData,
-        });
-        
-        const result = await apiClient['handleResponse']<{post: Post, message: string}>(response);
-        
-        // バックエンドの応答形式に合わせて post フィールドを抽出
-        if (result.data?.post) {
-        return {
-            data: result.data.post,
-            status: result.status
-        };
+        credentials: 'include',
+      });
+
+      const contentType = response.headers.get('content-type');
+      const hasJson = contentType && contentType.includes('application/json');
+
+      if (response.ok) {
+        if (response.status === 204) {
+          return { status: response.status };
         }
-        
+        const data = hasJson ? await response.json() : undefined;
         return {
-        error: result.error,
-        status: result.status
+          data: data as T,
+          status: response.status,
         };
-    } catch (error) {
-        return {
+      }
+
+      let errorPayload: any = null;
+      if (hasJson) {
+        try {
+          errorPayload = await response.json();
+        } catch (parseErr) {
+          errorPayload = null;
+        }
+      }
+
+      const message = errorPayload?.message || errorPayload?.detail || `HTTP ${response.status}`;
+      const payload = (errorPayload ?? {}) as {
+        errors?: Record<string, string[]>;
+      };
+
+      return {
         error: {
-            message: 'ネットワークエラーが発生しました',
+          message,
+          details: errorPayload,
+          errors: payload.errors,
+        },
+        status: response.status,
+      };
+    } catch (error) {
+      console.error('API request failed:', error);
+      return {
+        error: {
+          message: error instanceof Error ? error.message : 'ネットワークエラーが発生しました',
+          details: error,
         },
         status: 0,
-        };
+      };
     }
-    } else {
-    // テキストのみの場合は通常のJSON API
-    const response = await apiClient.post<{post: Post, message: string}>('/posts/', { content: postData.content });
-    
-    // バックエンドの応答形式に合わせて post フィールドを抽出
-    if (response.data?.post) {
-        return {
-        data: response.data.post,
-        status: response.status
-        };
-    }
-    
-    return {
-        error: response.error,
-        status: response.status
+  }
+
+  async get<T>(endpoint: string): Promise<ApiResponse<T>> {
+    return this.request<T>(endpoint, { method: 'GET' });
+  }
+
+  async post<T>(endpoint: string, body?: any): Promise<ApiResponse<T>> {
+    const options: RequestInit = {
+      method: 'POST',
+      body: body !== undefined ? JSON.stringify(body) : undefined,
     };
+    return this.request<T>(endpoint, options);
+  }
+
+  async postForm<T>(endpoint: string, formData: FormData): Promise<ApiResponse<T>> {
+    return this.request<T>(endpoint, { method: 'POST', body: formData }, true);
+  }
+
+  async put<T>(endpoint: string, body?: any): Promise<ApiResponse<T>> {
+    const options: RequestInit = {
+      method: 'PUT',
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    };
+    return this.request<T>(endpoint, options);
+  }
+
+  async putForm<T>(endpoint: string, formData: FormData): Promise<ApiResponse<T>> {
+    return this.request<T>(endpoint, { method: 'PUT', body: formData }, true);
+  }
+
+  async delete<T>(endpoint: string): Promise<ApiResponse<T>> {
+    return this.request<T>(endpoint, { method: 'DELETE' });
+  }
+}
+
+const apiClient = new ApiClient(API_BASE_URL);
+
+function extractResults<T>(payload: MaybePaginated<T>): T[] {
+  if (Array.isArray(payload)) {
+    return payload;
+  }
+  return payload.results;
+}
+
+export const postsApi = {
+  async getPosts(params?: { hashtag?: string; mine?: boolean; authorId?: number }): Promise<ApiResponse<Post[]>> {
+    const searchParams = new URLSearchParams();
+
+    if (params?.hashtag) {
+      searchParams.set('hashtag', params.hashtag);
     }
-},
 
-/**
- * 投稿を削除
- */
-async deletePost(id: number): Promise<ApiResponse<{ message: string }>> {
+    if (params?.mine) {
+      searchParams.set('mine', 'true');
+    }
+
+    if (typeof params?.authorId === 'number' && Number.isFinite(params.authorId)) {
+      searchParams.set('author', String(params.authorId));
+    }
+
+    const queryString = searchParams.toString();
+    const response = await apiClient.get<MaybePaginated<any>>(
+      `/posts/${queryString ? `?${queryString}` : ''}`,
+    );
+
+    if (response.data) {
+      const posts = extractResults(response.data);
+      const normalizedPosts = posts.map(normalizePost);
+      return {
+        data: normalizedPosts,
+        status: response.status,
+      };
+    }
+
+    return {
+      error: response.error,
+      status: response.status,
+    };
+  },
+
+  async getPost(id: number): Promise<ApiResponse<Post>> {
+    const response = await apiClient.get<any>(`/posts/${id}/`);
+
+    if (response.data) {
+      return {
+        data: normalizePost(response.data),
+        status: response.status,
+      };
+    }
+
+    return {
+      error: response.error,
+      status: response.status,
+    };
+  },
+
+  async createPost(postData: CreatePostRequest): Promise<ApiResponse<Post>> {
+    const formData = new FormData();
+    formData.append('content', postData.content);
+
+    if (postData.image) {
+      formData.append('image', postData.image);
+    }
+
+    if (postData.anonymous_name) {
+      formData.append('anonymous_name', postData.anonymous_name);
+    }
+
+    if (postData.hashtags) {
+      postData.hashtags.forEach((tag) => {
+        formData.append('hashtags', tag);
+      });
+    }
+
+    const response = await apiClient.postForm<Post>('/posts/', formData);
+
+    if (response.data) {
+      return {
+        data: normalizePost(response.data),
+        status: response.status,
+      };
+    }
+
+    return {
+      error: response.error,
+      status: response.status,
+    };
+  },
+
+  async deletePost(id: number): Promise<ApiResponse<{ message: string }>> {
     return apiClient.delete<{ message: string }>(`/posts/${id}/`);
-},
+  },
 
-/**
- * 投稿にいいね/いいね解除
- */
-async toggleLike(id: number): Promise<ApiResponse<{ message: string; is_liked: boolean }>> {
-    return apiClient.post<{ message: string; is_liked: boolean }>(`/posts/${id}/like/`);
-},
+  async toggleLike(id: number): Promise<ApiResponse<{ is_liked: boolean; likes_count: number }>> {
+    return apiClient.post<{ is_liked: boolean; likes_count: number }>(`/posts/${id}/like/`, {});
+  },
 };
+
+export const hashtagsApi = {
+  async list(params?: { query?: string; limit?: number }): Promise<ApiResponse<HashtagSummary[]>> {
+    const searchParams = new URLSearchParams();
+
+    if (params?.query) {
+      searchParams.set('q', params.query);
+    }
+
+    if (typeof params?.limit === 'number' && Number.isFinite(params.limit)) {
+      const bounded = Math.min(Math.max(Math.trunc(params.limit), 1), 100);
+      searchParams.set('limit', String(bounded));
+    }
+
+    const queryString = searchParams.toString();
+    const response = await apiClient.get<HashtagSummary[]>(`/posts/hashtags/${queryString ? `?${queryString}` : ''}`);
+
+    if (response.data) {
+      const normalized = response.data.map((tag) => ({
+        name: tag.name,
+        display: tag.display || `#${tag.name}`,
+        posts_count: typeof tag.posts_count === 'number' ? tag.posts_count : 0,
+      }));
+
+      return {
+        data: normalized,
+        status: response.status,
+      };
+    }
+
+    return {
+      error: response.error,
+      status: response.status,
+    };
+  },
+};
+
+export const commentsApi = {
+  async getComments(postId: number): Promise<ApiResponse<Comment[]>> {
+    const response = await apiClient.get<MaybePaginated<any>>(`/posts/${postId}/comments/`);
+
+    if (response.data) {
+      const comments = extractResults(response.data);
+      const normalized = comments.map(normalizeComment);
+      return {
+        data: normalized,
+        status: response.status,
+      };
+    }
+
+    return {
+      error: response.error,
+      status: response.status,
+    };
+  },
+
+  async createComment(postId: number, payload: CreateCommentRequest): Promise<ApiResponse<Comment>> {
+    const body: Record<string, unknown> = {
+      content: payload.content,
+    };
+
+    if (payload.anonymous_name) {
+      body.anonymous_name = payload.anonymous_name;
+    }
+
+    const response = await apiClient.post<any>(`/posts/${postId}/comments/`, body);
+
+    if (response.data) {
+      return {
+        data: normalizeComment(response.data),
+        status: response.status,
+      };
+    }
+
+    return {
+      error: response.error,
+      status: response.status,
+    };
+  },
+};
+
+export const usersApi = {
+  async getPublicProfile(userId: number): Promise<ApiResponse<User>> {
+    const response = await apiClient.get<any>(`/posts/users/${userId}/`);
+
+    if (response.data) {
+      try {
+        return {
+          data: normalizeUser(response.data),
+          status: response.status,
+        };
+      } catch (error) {
+        console.error('Failed to normalize user profile', error);
+        return {
+          error: {
+            message: 'ユーザー情報の整形に失敗しました',
+            details: error,
+          },
+          status: response.status,
+        };
+      }
+    }
+
+    return {
+      error: response.error,
+      status: response.status,
+    };
+  },
+};
+
+export const profileApi = {
+  async getProfile(): Promise<ApiResponse<User>> {
+    return apiClient.get<User>('/auth/profile/');
+  },
+
+  async updateProfile(payload: UpdateProfileRequest): Promise<ApiResponse<User>> {
+    const formData = new FormData();
+
+    if (typeof payload.display_name === 'string') {
+      formData.append('display_name', payload.display_name);
+    }
+
+    if (typeof payload.first_name === 'string') {
+      formData.append('first_name', payload.first_name);
+    }
+
+    if (typeof payload.last_name === 'string') {
+      formData.append('last_name', payload.last_name);
+    }
+
+    if (payload.avatar instanceof File) {
+      formData.append('avatar', payload.avatar);
+    } else if (payload.avatar === null) {
+      formData.append('remove_avatar', 'true');
+    } else if (payload.removeAvatar) {
+      formData.append('remove_avatar', 'true');
+    }
+
+    return apiClient.putForm<User>('/auth/profile/', formData);
+  },
+};
+
+export const authApi = {
+  async loginWithGoogle(payload: GoogleSignInRequest): Promise<ApiResponse<AuthResponse>> {
+    const response = await apiClient.post<AuthResponse>('/auth/login/', payload);
+
+    if (response.data?.access) {
+      apiClient.setToken(response.data.access);
+    }
+
+    return response;
+  },
+
+  async registerWithGoogle(payload: GoogleSignInRequest): Promise<ApiResponse<AuthResponse>> {
+    const response = await apiClient.post<AuthResponse>('/auth/register/', payload);
+
+    if (response.data?.access) {
+      apiClient.setToken(response.data.access);
+    }
+
+    return response;
+  },
+
+  async logout(): Promise<ApiResponse<null>> {
+    const response = await apiClient.post<null>('/auth/logout/', {});
+    apiClient.setToken(null);
+    return response;
+  },
+
+  async getCurrentUser(): Promise<ApiResponse<User>> {
+    return apiClient.get<User>('/auth/user/');
+  },
+
+  async refreshToken(): Promise<ApiResponse<{ access: string }>> {
+    const response = await apiClient.post<{ access: string }>('/auth/token/refresh/', {});
+
+    if (response.data?.access) {
+      apiClient.setToken(response.data.access);
+    }
+
+    return response;
+  },
+};
+
+export { apiClient };

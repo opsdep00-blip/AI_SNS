@@ -1,60 +1,215 @@
-/**
- * タイムラインページ - 最小限の実装
- */
 'use client';
 
-import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import { FaHeart, FaRegComment, FaRegHeart, FaRegPaperPlane } from 'react-icons/fa';
+import { MdLogin, MdTag } from 'react-icons/md';
 import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
+import { postsApi, type Post } from '@/lib/api';
 
-interface SimplePost {
-  id: number;
-  author: {
-    username: string;
-    first_name: string;
-    last_name: string;
-  };
-  content: string;
-  created_at: string;
-  likes_count: number;
-}
-
-export default function TimelinePage() {
+function TimelinePageContent() {
   const { user, logout, isAuthenticated } = useAuth();
-  const [posts, setPosts] = useState<SimplePost[]>([]);
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const [posts, setPosts] = useState<Post[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string>('');
+  const [activeHashtag, setActiveHashtag] = useState('');
+  const [likePendingIds, setLikePendingIds] = useState<Record<number, boolean>>({});
 
   useEffect(() => {
+    const paramValue = searchParams?.get('hashtag') ?? '';
+    setActiveHashtag((prev) => (prev === paramValue ? prev : paramValue));
+  }, [searchParams]);
+
+  useEffect(() => {
+    let cancelled = false;
+
     async function fetchPosts() {
       try {
         setIsLoading(true);
         setError('');
-        
-        const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api';
-        const response = await fetch(`${apiUrl}/posts/`);
-        
-        if (!response.ok) {
-          throw new Error(`API Error: ${response.status}`);
+
+        const response = await postsApi.getPosts(activeHashtag ? { hashtag: activeHashtag } : undefined);
+
+        if (cancelled) {
+          return;
         }
-        
-        const data = await response.json();
-        
-        if (data.results && Array.isArray(data.results)) {
-          setPosts(data.results);
-        } else {
-          setError('投稿データの形式が正しくありません');
+
+        if (response.data) {
+          setPosts(response.data);
+        } else if (response.error) {
+          setError(response.error.message || '投稿の取得に失敗しました');
         }
       } catch (err) {
-        setError(`エラー: ${err}`);
+        if (!cancelled) {
+          setError(`エラー: ${err}`);
+        }
       } finally {
-        setIsLoading(false);
+        if (!cancelled) {
+          setIsLoading(false);
+        }
       }
     }
 
     fetchPosts();
-  }, []);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeHashtag]);
+
+  const handleHashtagClick = (tag: string) => {
+    if (!tag || tag === activeHashtag) {
+      return;
+    }
+    setActiveHashtag(tag);
+    const nextParams = new URLSearchParams(searchParams?.toString() ?? '');
+    nextParams.set('hashtag', tag);
+    const query = nextParams.toString();
+    router.push(query ? `/timeline?${query}` : '/timeline');
+  };
+
+  const handleClearHashtag = () => {
+    if (!activeHashtag) {
+      return;
+    }
+    setActiveHashtag('');
+    const nextParams = new URLSearchParams(searchParams?.toString() ?? '');
+    nextParams.delete('hashtag');
+    const query = nextParams.toString();
+    router.push(query ? `/timeline?${query}` : '/timeline');
+  };
+
+  const handleToggleLike = async (postId: number) => {
+    if (!isAuthenticated) {
+      const currentQuery = searchParams?.toString() ?? '';
+      const redirectTarget = currentQuery ? `/timeline?${currentQuery}` : '/timeline';
+      router.push(`/login?redirect=${encodeURIComponent(redirectTarget)}`);
+      return;
+    }
+
+    const targetPost = posts.find((item) => item.id === postId);
+    if (!targetPost) {
+      return;
+    }
+
+    if (targetPost.author?.id === user?.id) {
+      return;
+    }
+
+    if (likePendingIds[postId]) {
+      return;
+    }
+
+    setLikePendingIds((prev) => ({ ...prev, [postId]: true }));
+
+    let previousState: { is_liked: boolean; likes_count: number } | null = null;
+
+    setPosts((prev) =>
+      prev.map((item) => {
+        if (item.id !== postId) {
+          return item;
+        }
+        previousState = { is_liked: item.is_liked, likes_count: item.likes_count };
+        const nextLiked = !item.is_liked;
+        const nextLikesCount = Math.max(0, item.likes_count + (nextLiked ? 1 : -1));
+        return {
+          ...item,
+          is_liked: nextLiked,
+          likes_count: nextLikesCount,
+        };
+      }),
+    );
+
+    const { data, error: toggleError } = await postsApi.toggleLike(postId);
+
+    if (data) {
+      setPosts((prev) =>
+        prev.map((item) =>
+          item.id === postId
+            ? {
+                ...item,
+                is_liked: data.is_liked,
+                likes_count: data.likes_count,
+              }
+            : item,
+        ),
+      );
+    } else if (previousState) {
+      const { is_liked, likes_count } = previousState;
+      setPosts((prev) =>
+        prev.map((item) =>
+          item.id === postId
+            ? {
+                ...item,
+                is_liked,
+                likes_count,
+              }
+            : item,
+        ),
+      );
+    }
+
+    if (!data && toggleError) {
+      console.error('Failed to toggle like', toggleError);
+    }
+
+    setLikePendingIds((prev) => {
+      const next = { ...prev };
+      delete next[postId];
+      return next;
+    });
+  };
+
+  const popularHashtags = useMemo(() => {
+    const counts = new Map<string, { name: string; display: string; count: number }>();
+
+    posts.forEach((post) => {
+      post.hashtags?.forEach((tag) => {
+        if (!tag?.name) {
+          return;
+        }
+        const existing = counts.get(tag.name);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          counts.set(tag.name, {
+            name: tag.name,
+            display: tag.display || `#${tag.name}`,
+            count: 1,
+          });
+        }
+      });
+    });
+
+    return Array.from(counts.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 5);
+  }, [posts]);
+
+  const totalPosts = posts.length;
+  const userDisplayName = user?.display_name || user?.first_name || user?.username || '';
+  const userInitial = (userDisplayName || '?').charAt(0).toUpperCase();
+
+  const renderMyPageIcon = () => {
+    if (user?.avatar) {
+      return (
+        <img
+          src={user.avatar}
+          alt="マイページアイコン"
+          className="h-6 w-6 rounded-full object-cover"
+        />
+      );
+    }
+
+    return (
+      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-500 text-xs font-semibold text-white">
+        {userInitial}
+      </span>
+    );
+  };
 
   const formatTime = (dateString: string) => {
     const date = new Date(dateString);
@@ -63,169 +218,351 @@ export default function TimelinePage() {
     const minutes = Math.floor(diff / 60000);
     const hours = Math.floor(diff / 3600000);
     const days = Math.floor(diff / 86400000);
-    
+
     if (minutes < 1) return 'たった今';
     if (minutes < 60) return `${minutes}分前`;
     if (hours < 24) return `${hours}時間前`;
     if (days < 7) return `${days}日前`;
-    
+
     return date.toLocaleDateString('ja-JP');
   };
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      {/* ナビゲーションバー */}
-      <nav className="bg-white shadow-sm border-b sticky top-0 z-10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-between h-16">
-            <div className="flex items-center">
-              <Link href="/timeline" className="text-xl font-bold text-blue-600">
-                SNS App
-              </Link>
-              <div className="hidden md:flex ml-8 space-x-6">
-                <Link 
-                  href="/timeline" 
-                  className="text-blue-600 border-b-2 border-blue-600 px-1 py-2 text-sm font-medium"
+    <div className="flex min-h-screen flex-col bg-gray-50 lg:h-screen">
+      <nav className="sticky top-0 z-10 border-b bg-white shadow-sm">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
+          <div className="flex items-center">
+            <Link href="/timeline" className="text-xl font-bold text-blue-600">
+              SNS App
+            </Link>
+          </div>
+          <div className="flex items-center space-x-4">
+            {isAuthenticated ? (
+              <>
+                <span className="text-sm text-gray-700">
+                  {(user?.display_name || user?.first_name || user?.username) ?? ''}さん
+                </span>
+                <button
+                  onClick={logout}
+                  className="rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700"
                 >
-                  タイムライン
+                  ログアウト
+                </button>
+              </>
+            ) : (
+              <>
+                <Link
+                  href="/login"
+                  className="rounded-md px-3 py-2 text-sm font-medium text-gray-500 transition-colors hover:text-gray-700"
+                >
+                  ログイン
                 </Link>
-                {isAuthenticated && (
-                  <Link 
-                    href="/posts/create" 
-                    className="text-gray-500 hover:text-blue-600 px-1 py-2 text-sm font-medium"
-                  >
-                    投稿作成
-                  </Link>
-                )}
-              </div>
-            </div>
-            <div className="flex items-center space-x-4">
-              {isAuthenticated ? (
-                <>
-                  <span className="text-gray-700 text-sm">
-                    {user?.first_name || user?.username}さん
-                  </span>
-                  <Link
-                    href="/profile"
-                    className="text-gray-500 hover:text-gray-700 px-3 py-2 rounded-md text-sm font-medium"
-                  >
-                    プロフィール
-                  </Link>
-                  <button
-                    onClick={logout}
-                    className="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-md text-sm font-medium"
-                  >
-                    ログアウト
-                  </button>
-                </>
-              ) : (
-                <>
-                  <Link
-                    href="/login"
-                    className="text-gray-500 hover:text-gray-700 px-3 py-2 rounded-md text-sm font-medium"
-                  >
-                    ログイン
-                  </Link>
-                  <Link
-                    href="/register"
-                    className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-medium"
-                  >
-                    登録
-                  </Link>
-                </>
-              )}
-            </div>
+                <Link
+                  href="/register"
+                  className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+                >
+                  登録
+                </Link>
+              </>
+            )}
           </div>
         </div>
       </nav>
 
-      {/* メインコンテンツ */}
-      <div className="max-w-4xl mx-auto py-6 px-4 sm:px-6 lg:px-8">
-        {/* ヘッダーセクション */}
-        <div className="bg-white rounded-lg shadow-sm border mb-6 p-6">
-          <div className="flex items-center justify-between">
-            <div>
-              <h1 className="text-2xl font-bold text-gray-900">タイムライン</h1>
-              <p className="text-gray-600 mt-1">
-                {isAuthenticated 
-                  ? '最新の投稿をチェックしよう' 
-                  : 'みんなの投稿を見てみよう！ログインすると投稿やいいねができます。'
-                }
-              </p>
+      <div className="flex flex-1 justify-center lg:overflow-hidden">
+        <div className="flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:flex-row lg:px-8">
+          <aside className="order-2 space-y-4 lg:order-1 lg:w-60 lg:flex-shrink-0">
+            <div className="rounded-lg border bg-white shadow-sm">
+              <div className="border-b px-4 py-3 text-sm font-semibold text-gray-700">人気のハッシュタグ</div>
+              <div className="space-y-2 px-4 py-3 text-sm">
+                {activeHashtag && (
+                  <button
+                    type="button"
+                    onClick={handleClearHashtag}
+                    className="flex w-full items-center justify-between rounded-md border border-blue-200 px-3 py-2 text-left font-medium text-blue-700 transition-colors hover:bg-blue-50"
+                  >
+                    <span>フィルターを解除</span>
+                    <span className="text-xs text-blue-500">#{activeHashtag}</span>
+                  </button>
+                )}
+                {popularHashtags.length > 0 ? (
+                  popularHashtags.map((tag) => {
+                    const isActive = activeHashtag === tag.name;
+                    return (
+                      <button
+                        key={tag.name}
+                        type="button"
+                        onClick={() => handleHashtagClick(tag.name)}
+                        className={`flex w-full items-center justify-between rounded-md px-3 py-2 text-left font-medium transition-colors ${
+                          isActive ? 'bg-blue-600 text-white' : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+                        }`}
+                      >
+                        <span>{tag.display}</span>
+                        <span className={`text-xs ${isActive ? 'text-white/80' : 'text-blue-600/70'}`}>×{tag.count}</span>
+                      </button>
+                    );
+                  })
+                ) : (
+                  <p className="text-xs text-gray-500">まだ人気のハッシュタグはありません。</p>
+                )}
+              </div>
             </div>
-            {isAuthenticated && (
-              <Link
-                href="/posts/create"
-                className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-blue-600 hover:bg-blue-700"
-              >
-                新しい投稿
-              </Link>
-            )}
-          </div>
-        </div>
 
-        {/* デバッグ情報 */}
-        <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-6">
-          <h2 className="font-semibold text-blue-800 mb-2">Status:</h2>
-          <p><strong>Loading:</strong> {isLoading ? 'Yes' : 'No'}</p>
-          <p><strong>Error:</strong> {error || 'None'}</p>
-          <p><strong>Posts count:</strong> {posts.length}</p>
-          <p><strong>API URL:</strong> {process.env.NEXT_PUBLIC_API_URL}</p>
-        </div>
-
-        {/* 投稿リスト */}
-        <div className="space-y-6">
-          {isLoading ? (
-            <div className="flex justify-center py-8">
-              <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
-              <span className="ml-2 text-gray-600">投稿を読み込み中...</span>
-            </div>
-          ) : error ? (
-            <div className="bg-red-50 border border-red-200 rounded-lg p-6 text-center">
-              <h3 className="text-lg font-medium text-red-800 mb-2">エラーが発生しました</h3>
-              <p className="text-red-600 mb-4">{error}</p>
-            </div>
-          ) : posts.length === 0 ? (
-            <div className="bg-white rounded-lg shadow-sm border p-12 text-center">
-              <h3 className="text-lg font-medium text-gray-900 mb-2">投稿がありません</h3>
-              <p className="text-gray-500">投稿を作成してタイムラインを始めましょう！</p>
-            </div>
-          ) : (
-            <>
-              <h2 className="text-lg font-semibold">投稿一覧 ({posts.length}件)</h2>
-              {posts.map((post) => (
-                <div key={post.id} className="bg-white rounded-lg shadow-sm border p-6">
-                  <div className="flex items-start justify-between mb-4">
-                    <div className="flex items-center">
-                      <div className="w-10 h-10 bg-blue-500 rounded-full flex items-center justify-center">
-                        <span className="text-white font-medium">
-                          {post.author.username.charAt(0).toUpperCase()}
-                        </span>
-                      </div>
-                      <div className="ml-3">
-                        <h3 className="font-medium text-gray-900">
-                          {post.author.username}
-                        </h3>
-                        <p className="text-sm text-gray-500">{formatTime(post.created_at)}</p>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="mb-4">
-                    <p className="text-gray-900 whitespace-pre-wrap">{post.content}</p>
-                  </div>
-                  <div className="flex items-center space-x-6 text-gray-500">
-                    <span className="flex items-center space-x-2">
-                      <span>❤️</span>
-                      <span>{post.likes_count}</span>
-                    </span>
-                    <span className="text-sm">ID: {post.id}</span>
-                  </div>
+            <div className="rounded-lg border bg-white px-4 py-4 text-sm text-gray-600 shadow-sm">
+              <p className="mb-2 font-semibold text-gray-800">タイムライン情報</p>
+              <p>投稿数: {totalPosts}件</p>
+              {activeHashtag ? (
+                <div className="mt-2 space-y-2 text-xs text-blue-600">
+                  <p>フィルター中: #{activeHashtag}</p>
+                  <button
+                    type="button"
+                    onClick={handleClearHashtag}
+                    className="rounded-md border border-blue-200 px-3 py-1 font-medium text-blue-600 transition-colors hover:bg-blue-50"
+                  >
+                    フィルターを解除
+                  </button>
                 </div>
-              ))}
-            </>
-          )}
+              ) : (
+                <p className="mt-2 text-xs text-gray-500">ハッシュタグをクリックして投稿を絞り込めます。</p>
+              )}
+            </div>
+          </aside>
+
+          <main className="order-1 flex-1 space-y-6 lg:order-2 lg:overflow-y-auto lg:pr-3">
+            <div className="space-y-6">
+              {isLoading ? (
+                <div className="flex justify-center py-8">
+                  <div className="h-8 w-8 animate-spin rounded-full border-b-2 border-blue-600" />
+                  <span className="ml-2 text-gray-600">投稿を読み込み中...</span>
+                </div>
+              ) : error ? (
+                <div className="rounded-lg border border-red-200 bg-red-50 p-6 text-center">
+                  <h3 className="mb-2 text-lg font-medium text-red-800">エラーが発生しました</h3>
+                  <p className="text-red-600">{error}</p>
+                </div>
+              ) : totalPosts === 0 ? (
+                <div className="rounded-lg border bg-white p-12 text-center shadow-sm">
+                  <h3 className="mb-2 text-lg font-medium text-gray-900">投稿がありません</h3>
+                  <p className="text-gray-500">左のバーから新しい投稿を作成してタイムラインを始めましょう！</p>
+                </div>
+              ) : (
+                <>
+                  {posts.map((postItem) => {
+                    const isOwnPost = postItem.author?.id === user?.id;
+                    const isPending = Boolean(likePendingIds[postItem.id]);
+                    const HeartIcon = postItem.is_liked ? FaHeart : FaRegHeart;
+                    const displayName =
+                      postItem.author?.display_name ||
+                      postItem.display_author_name ||
+                      postItem.anonymous_name ||
+                      '匿名ユーザー';
+                    const avatarUrl = postItem.author?.avatar || null;
+                    const initials = (displayName || '匿名').charAt(0).toUpperCase();
+                    const isAnonymous = !postItem.author;
+                    const profileHref = postItem.author?.id ? `/users/${postItem.author.id}` : null;
+
+                    return (
+                      <div key={postItem.id} className="rounded-lg border bg-white p-6 shadow-sm">
+                        <div className="mb-4 flex items-start justify-between">
+                          <div className="flex items-center">
+                            {profileHref ? (
+                              <Link
+                                href={profileHref}
+                                className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full bg-blue-500 text-white transition-transform hover:scale-105 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
+                                aria-label={`${displayName}のマイページ`}
+                              >
+                                {avatarUrl ? (
+                                  <img
+                                    src={avatarUrl}
+                                    alt={`${displayName}のアイコン`}
+                                    className="h-full w-full object-cover"
+                                  />
+                                ) : (
+                                  <span className="font-medium">{initials}</span>
+                                )}
+                              </Link>
+                            ) : (
+                              <div className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full bg-blue-500 text-white">
+                                {avatarUrl ? (
+                                  <img
+                                    src={avatarUrl}
+                                    alt={`${displayName}のアイコン`}
+                                    className="h-full w-full object-cover"
+                                  />
+                                ) : (
+                                  <span className="font-medium">{initials}</span>
+                                )}
+                              </div>
+                            )}
+                            <div className="ml-3">
+                              <h3 className="font-medium text-gray-900">
+                                {profileHref ? (
+                                  <Link
+                                    href={profileHref}
+                                    className="transition-colors hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
+                                  >
+                                    {displayName}
+                                  </Link>
+                                ) : (
+                                  <span>{displayName}</span>
+                                )}
+                                {isAnonymous && (
+                                  <span className="ml-2 inline-flex items-center rounded px-2 py-0.5 text-xs font-medium text-gray-800">
+                                    匿名
+                                  </span>
+                                )}
+                              </h3>
+                              <p className="text-sm text-gray-500">{formatTime(postItem.created_at)}</p>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="mb-4">
+                          <p className="whitespace-pre-wrap text-gray-900">{postItem.content}</p>
+                        </div>
+                        {postItem.image && (
+                          <div className="mb-4">
+                            <Link href={`/posts/${postItem.id}`} className="group block">
+                              <img
+                                src={postItem.image}
+                                alt="投稿画像"
+                                className="max-h-96 w-full rounded-lg border bg-gray-100 object-contain transition-transform duration-200 group-hover:scale-[1.01]"
+                              />
+                              <span className="mt-2 block text-center text-xs text-blue-600 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                                画像をクリックして詳細を見る
+                              </span>
+                            </Link>
+                          </div>
+                        )}
+                        {postItem.hashtags && postItem.hashtags.length > 0 && (
+                          <div className="mb-4 flex flex-wrap gap-2">
+                            {postItem.hashtags.map((tag) => (
+                              <button
+                                key={tag.name}
+                                type="button"
+                                onClick={() => handleHashtagClick(tag.name)}
+                                className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
+                                  activeHashtag === tag.name
+                                    ? 'bg-blue-600 text-white'
+                                    : 'bg-blue-100 text-blue-700 hover:bg-blue-200'
+                                }`}
+                              >
+                                {tag.display}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex items-center space-x-6 text-sm text-gray-500">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleLike(postItem.id)}
+                            disabled={isOwnPost || isPending}
+                            className={`flex items-center space-x-2 rounded-md px-2 py-1 transition-colors focus:outline-none focus:ring-2 focus:ring-blue-200 focus:ring-offset-1 focus:ring-offset-white ${
+                              postItem.is_liked ? 'text-red-500' : 'text-gray-500'
+                            } ${
+                              isOwnPost || isPending
+                                ? 'cursor-not-allowed opacity-60'
+                                : 'hover:text-red-500 focus:text-red-500'
+                            }`}
+                            aria-pressed={postItem.is_liked}
+                            aria-label={postItem.is_liked ? 'いいねを取り消す' : 'いいねする'}
+                            title={
+                              isOwnPost
+                                ? '自分の投稿にはいいねできません'
+                                : postItem.is_liked
+                                  ? 'いいねを取り消す'
+                                  : 'いいねする'
+                            }
+                          >
+                            <HeartIcon className="h-5 w-5" aria-hidden="true" />
+                            <span>{postItem.likes_count}</span>
+                          </button>
+                          <span className="flex items-center space-x-2">
+                            <FaRegComment className="h-5 w-5" aria-hidden="true" />
+                            <span>{postItem.comments_count ?? 0}</span>
+                          </span>
+                          <span className="text-sm">ID: {postItem.id}</span>
+                          <Link
+                            href={`/posts/${postItem.id}`}
+                            className="text-sm font-medium text-blue-600 hover:underline"
+                          >
+                            詳細を見る
+                          </Link>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </>
+              )}
+            </div>
+          </main>
+
+          <aside className="order-3 space-y-4 lg:w-60 lg:flex-shrink-0">
+            <div className="rounded-lg border bg-white shadow-sm">
+              <div className="border-b px-4 py-3 text-sm font-semibold text-gray-700">クイックリンク</div>
+              <nav className="flex flex-col space-y-2 px-4 py-3 text-sm">
+                {!isAuthenticated && (
+                  <Link
+                    href="/login"
+                    className="flex items-center gap-2 rounded-md px-3 py-2 font-medium text-gray-700 transition-colors hover:bg-blue-50 hover:text-blue-700"
+                  >
+                    <MdLogin className="h-5 w-5" aria-hidden="true" />
+                    <span>ログイン</span>
+                  </Link>
+                )}
+                <Link
+                  href="/tags"
+                  className="flex items-center gap-2 rounded-md px-3 py-2 font-medium text-gray-700 transition-colors hover:bg-blue-50 hover:text-blue-700"
+                >
+                  <MdTag className="h-5 w-5" aria-hidden="true" />
+                  <span>ハッシュタグ</span>
+                </Link>
+                {isAuthenticated && (
+                  <Link
+                    href="/mypage"
+                    className="flex items-center gap-2 rounded-md px-3 py-2 font-medium text-gray-700 transition-colors hover:bg-blue-50 hover:text-blue-700"
+                  >
+                    {renderMyPageIcon()}
+                    <span>マイページ</span>
+                  </Link>
+                )}
+                <Link
+                  href="/posts/create"
+                  className="flex items-center gap-2 rounded-md px-3 py-2 font-medium text-gray-700 transition-colors hover:bg-blue-50 hover:text-blue-700"
+                >
+                  <FaRegPaperPlane className="h-5 w-5" aria-hidden="true" />
+                  <span>投稿を作成</span>
+                </Link>
+              </nav>
+            </div>
+
+            <div className="rounded-lg border bg-white px-4 py-4 text-sm text-gray-600 shadow-sm">
+              <p className="mb-2 font-semibold text-gray-800">投稿のヒント</p>
+              <ul className="list-disc space-y-1 pl-4">
+                <li>感じたことを気軽にシェアしましょう。</li>
+                <li>ハッシュタグで同じ話題を見つけやすく。</li>
+                <li>画像はクリックで拡大表示できます。</li>
+              </ul>
+            </div>
+          </aside>
         </div>
       </div>
     </div>
+  );
+}
+
+export default function TimelinePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-gray-50">
+          <div className="flex items-center space-x-2 text-gray-600">
+            <div className="h-8 w-8 animate-spin rounded-full border-b-2 border-blue-600" />
+            <span>タイムラインを読み込み中...</span>
+          </div>
+        </div>
+      }
+    >
+      <TimelinePageContent />
+    </Suspense>
   );
 }
